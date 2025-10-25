@@ -1,98 +1,245 @@
-import { Image } from 'expo-image';
-import { Platform, StyleSheet } from 'react-native';
+// app/index.tsx
+import React, { useState, useEffect } from 'react';
+import { View, Text, StyleSheet, TouchableOpacity, Alert, Platform } from 'react-native';
+import MapView, { Marker } from 'react-native-maps';
+import * as Location from 'expo-location';
+import { Audio } from 'expo-av';
+import axios from 'axios';
+import io from 'socket.io-client';
 
-import { HelloWave } from '@/components/hello-wave';
-import ParallaxScrollView from '@/components/parallax-scroll-view';
-import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
-import { Link } from 'expo-router';
+// Replace with your actual local IP address
+const API_BASE = 'http://localhost:5000/api';
+const socket = io('http://localhost:5000');
 
-export default function HomeScreen() {
+// Type definitions
+interface LocationType {
+  coords: {
+    latitude: number;
+    longitude: number;
+  };
+}
+
+interface EmergencySummary {
+  transcription: string;
+  condition: string;
+  severity: string;
+  keywords: string[];
+}
+
+export default function EmergencyScreen() {
+  const [location, setLocation] = useState<LocationType | null>(null);
+  const [recording, setRecording] = useState<Audio.Recording | null>(null);
+  const [isEmergency, setIsEmergency] = useState<boolean>(false);
+  const [emergencyId, setEmergencyId] = useState<string | null>(null);
+
+  useEffect(() => {
+    getLocationPermission();
+  }, []);
+
+  const getLocationPermission = async (): Promise<void> => {
+    try {
+      let { status } = await Location.requestForegroundPermissionsAsync();
+      if (status !== 'granted') {
+        Alert.alert('Permission denied', 'Location access is required for emergency services.');
+        return;
+      }
+
+      let location = await Location.getCurrentPositionAsync({});
+      setLocation(location);
+    } catch (error) {
+      console.error('Location error:', error);
+    }
+  };
+
+  const startRecording = async (): Promise<void> => {
+    try {
+      await Audio.requestPermissionsAsync();
+      await Audio.setAudioModeAsync({
+        allowsRecordingIOS: true,
+        playsInSilentModeIOS: true,
+      });
+
+      const { recording } = await Audio.Recording.createAsync(
+        Audio.RecordingOptionsPresets.HIGH_QUALITY
+      );
+      setRecording(recording);
+      Alert.alert('Recording', 'Please describe your emergency. Tap "Send Emergency" when done.');
+    } catch (err) {
+      console.error('Failed to start recording', err);
+      Alert.alert('Error', 'Could not start audio recording');
+    }
+  };
+
+  const sendEmergency = async (): Promise<void> => {
+    if (!location) {
+      Alert.alert('Error', 'Location not available');
+      return;
+    }
+
+    try {
+      const formData = new FormData();
+      
+      formData.append('latitude', location.coords.latitude.toString());
+      formData.append('longitude', location.coords.longitude.toString());
+      formData.append('userId', 'user-' + Date.now());
+
+      if (recording) {
+        await recording.stopAndUnloadAsync();
+        const uri = recording.getURI();
+        
+        if (uri) {
+          formData.append('audio', {
+            uri: uri,
+            type: 'audio/m4a',
+            name: 'emergency_audio.m4a',
+          } as any);
+        }
+      }
+
+      const response = await axios.post(`${API_BASE}/emergency`, formData, {
+        headers: {
+          'Content-Type': 'multipart/form-data',
+        },
+      });
+
+      if (response.data.success) {
+        setEmergencyId(response.data.emergencyId);
+        setIsEmergency(true);
+        
+        socket.emit('emergency-alert', {
+          emergencyId: response.data.emergencyId,
+          location: {
+            latitude: location.coords.latitude,
+            longitude: location.coords.longitude,
+          },
+          summary: response.data.summary,
+        });
+
+        Alert.alert('Success', 'Emergency reported! Help is on the way.');
+      }
+    } catch (error) {
+      console.error('Error sending emergency:', error);
+      Alert.alert('Error', 'Failed to send emergency alert. Please try again.');
+    }
+  };
+
+  const handleEmergencyPress = (): void => {
+    Alert.alert(
+      'Emergency Alert',
+      'Do you want to send your location and optionally record an audio message?',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { 
+          text: 'Send Location Only', 
+          onPress: sendEmergency 
+        },
+        { 
+          text: 'Record Audio', 
+          onPress: startRecording 
+        },
+      ]
+    );
+  };
+
   return (
-    <ParallaxScrollView
-      headerBackgroundColor={{ light: '#A1CEDC', dark: '#1D3D47' }}
-      headerImage={
-        <Image
-          source={require('@/assets/images/partial-react-logo.png')}
-          style={styles.reactLogo}
-        />
-      }>
-      <ThemedView style={styles.titleContainer}>
-        <ThemedText type="title">Welcome!</ThemedText>
-        <HelloWave />
-      </ThemedView>
-      <ThemedView style={styles.stepContainer}>
-        <ThemedText type="subtitle">Step 1: Try it</ThemedText>
-        <ThemedText>
-          Edit <ThemedText type="defaultSemiBold">app/(tabs)/index.tsx</ThemedText> to see changes.
-          Press{' '}
-          <ThemedText type="defaultSemiBold">
-            {Platform.select({
-              ios: 'cmd + d',
-              android: 'cmd + m',
-              web: 'F12',
-            })}
-          </ThemedText>{' '}
-          to open developer tools.
-        </ThemedText>
-      </ThemedView>
-      <ThemedView style={styles.stepContainer}>
-        <Link href="/modal">
-          <Link.Trigger>
-            <ThemedText type="subtitle">Step 2: Explore</ThemedText>
-          </Link.Trigger>
-          <Link.Preview />
-          <Link.Menu>
-            <Link.MenuAction title="Action" icon="cube" onPress={() => alert('Action pressed')} />
-            <Link.MenuAction
-              title="Share"
-              icon="square.and.arrow.up"
-              onPress={() => alert('Share pressed')}
-            />
-            <Link.Menu title="More" icon="ellipsis">
-              <Link.MenuAction
-                title="Delete"
-                icon="trash"
-                destructive
-                onPress={() => alert('Delete pressed')}
-              />
-            </Link.Menu>
-          </Link.Menu>
-        </Link>
+    <View style={styles.container}>
+      <MapView
+        style={styles.map}
+        region={{
+          latitude: location?.coords.latitude || 37.7749,
+          longitude: location?.coords.longitude || -122.4194,
+          latitudeDelta: 0.0922,
+          longitudeDelta: 0.0421,
+        }}
+      >
+        {location && (
+          <Marker
+            coordinate={{
+              latitude: location.coords.latitude,
+              longitude: location.coords.longitude,
+            }}
+            title="Your Location"
+            pinColor="red"
+          />
+        )}
+      </MapView>
 
-        <ThemedText>
-          {`Tap the Explore tab to learn more about what's included in this starter app.`}
-        </ThemedText>
-      </ThemedView>
-      <ThemedView style={styles.stepContainer}>
-        <ThemedText type="subtitle">Step 3: Get a fresh start</ThemedText>
-        <ThemedText>
-          {`When you're ready, run `}
-          <ThemedText type="defaultSemiBold">npm run reset-project</ThemedText> to get a fresh{' '}
-          <ThemedText type="defaultSemiBold">app</ThemedText> directory. This will move the current{' '}
-          <ThemedText type="defaultSemiBold">app</ThemedText> to{' '}
-          <ThemedText type="defaultSemiBold">app-example</ThemedText>.
-        </ThemedText>
-      </ThemedView>
-    </ParallaxScrollView>
+      <TouchableOpacity
+        style={[styles.emergencyButton, isEmergency && styles.emergencyActive]}
+        onPress={handleEmergencyPress}
+        disabled={isEmergency}
+      >
+        <Text style={styles.emergencyText}>
+          {isEmergency ? 'HELP IS COMING!' : 'EMERGENCY'}
+        </Text>
+      </TouchableOpacity>
+
+      {recording && (
+        <TouchableOpacity style={styles.recordButton} onPress={sendEmergency}>
+          <Text style={styles.recordText}>SEND EMERGENCY</Text>
+        </TouchableOpacity>
+      )}
+
+      {isEmergency && (
+        <View style={styles.statusContainer}>
+          <Text style={styles.statusText}>Emergency ID: {emergencyId}</Text>
+          <Text style={styles.statusText}>Help is on the way!</Text>
+        </View>
+      )}
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  titleContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
+  container: {
+    flex: 1,
   },
-  stepContainer: {
-    gap: 8,
-    marginBottom: 8,
+  map: {
+    flex: 1,
   },
-  reactLogo: {
-    height: 178,
-    width: 290,
-    bottom: 0,
-    left: 0,
+  emergencyButton: {
     position: 'absolute',
+    bottom: 30,
+    alignSelf: 'center',
+    backgroundColor: 'red',
+    paddingVertical: 20,
+    paddingHorizontal: 40,
+    borderRadius: 30,
+    elevation: 5,
+  },
+  emergencyActive: {
+    backgroundColor: 'orange',
+  },
+  emergencyText: {
+    color: 'white',
+    fontSize: 18,
+    fontWeight: 'bold',
+    textAlign: 'center',
+  },
+  recordButton: {
+    position: 'absolute',
+    top: 50,
+    alignSelf: 'center',
+    backgroundColor: 'blue',
+    padding: 15,
+    borderRadius: 10,
+  },
+  recordText: {
+    color: 'white',
+    fontWeight: 'bold',
+  },
+  statusContainer: {
+    position: 'absolute',
+    top: 100,
+    alignSelf: 'center',
+    backgroundColor: 'white',
+    padding: 15,
+    borderRadius: 10,
+    elevation: 3,
+  },
+  statusText: {
+    fontSize: 14,
+    fontWeight: 'bold',
+    textAlign: 'center',
   },
 });
